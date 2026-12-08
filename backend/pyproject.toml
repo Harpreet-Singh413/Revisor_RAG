@@ -1,18 +1,19 @@
 [project]
 name = "revisor-rag"
 version = "0.1.0"
-description = "Add your description here"
-readme = "README.md"
+description = "Revisor RAG backend for timestamped DSA lecture search"
 authors = [
     { name = "Harpreet-Singh413", email = "harpreetsinghbassan0307@gmail.com" }
 ]
 requires-python = ">=3.14"
 dependencies = [
+    "fastapi>=0.165.2",
     "groq>=1.7.0",
     "python-dotenv>=1.2.4",
     "qdrant-client>=1.20.0",
     "sentence-transformers>=6.3.0",
     "tqdm>=4.70.1",
+    "uvicorn>=0.56.0",
     "youtube-transcript-api>=1.2.6",
     "yt-dlp>=2026.12.6",
 ]

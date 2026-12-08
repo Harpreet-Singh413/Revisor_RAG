@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Revisor RAG — DSA Lecture Timestamp Finder</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">R</div>
+        <div>
+          <h1>Revisor RAG</h1>
+          <p class="subtitle">Pinpoint the exact second a DSA concept begins</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="status-pill" id="statusPill" title="Backend connection status">
+          <span class="status-dot" id="statusDot"></span>
+          <span id="statusText">Checking API...</span>
+        </div>
+        <button class="btn btn-ghost" id="openCatalogBtn" type="button">
+          Course Coverage
+        </button>
+        <button class="btn btn-icon" id="toggleSettingsBtn" type="button" title="API Settings" aria-label="API Settings">
+          ⚙
+        </button>
+      </div>
+    </header>
+
+    <section class="settings-bar hidden" id="settingsBar">
+      <label for="apiBaseInput">Backend API URL</label>
+      <input
+        id="apiBaseInput"
+        type="url"
+        value="http://127.0.0.1:8000"
+        placeholder="http://127.0.0.1:8000"
+      />
+      <button class="btn btn-secondary" id="saveApiBtn" type="button">Connect</button>
+    </section>
+
+    <main class="main-content">
+      <section class="search-panel">
+        <form id="searchForm" class="search-form" autocomplete="off">
+          <div class="input-wrap">
+            <span class="search-icon" aria-hidden="true">⌕</span>
+            <input
+              id="queryInput"
+              type="text"
+              placeholder="Ask a DSA topic, e.g. 'two sum optimal approach' or 'merge sort time complexity'..."
+              aria-label="Search DSA concept"
+              required
+            />
+            <kbd class="shortcut-hint" title="Press / to focus">/</kbd>
+          </div>
+          <button class="btn btn-primary" id="searchBtn" type="submit">
+            <span id="searchBtnLabel">Find Timestamp</span>
+            <span class="spinner hidden" id="searchSpinner" aria-hidden="true"></span>
+          </button>
+        </form>
+
+        <div class="chips-row" aria-label="Example queries">
+          <span class="chips-label">Try:</span>
+          <button class="chip" type="button" data-query="Kadane algorithm maximum subarray sum">Kadane's algorithm</button>
+          <button class="chip" type="button" data-query="two sum problem optimal approach">Two Sum optimal</button>
+          <button class="chip" type="button" data-query="merge sort time complexity">Merge sort complexity</button>
+          <button class="chip" type="button" data-query="Dijkstra algorithm">Dijkstra's algorithm</button>
+          <button class="chip" type="button" data-query="rotate array by K places optimal approach">Rotate array by K</button>
+          <button class="chip" type="button" data-query="Quick sort algorithm">Quick sort</button>
+        </div>
+      </section>
+
+      <div class="workspace-grid">
+        <section class="player-column">
+          <div id="welcomeState" class="empty-card">
+            <div class="empty-badge">Hybrid Dense + Lexical + Two-Stage Timestamping</div>
+            <h2>Search any concept from Striver's A2Z DSA Course</h2>
+            <p>
+              Revisor searches across lecture titles and transcripts, filters out intro chatter and passing mentions,
+              and jumps straight to the second the explanation starts.
+            </p>
+          </div>
+
+          <div id="loadingState" class="empty-card hidden">
+            <div class="loader-ring"></div>
+            <h3>Locating lecture & exact timestamp...</h3>
+            <p id="loadingSubtext">Ranking candidate videos and scanning transcript lines.</p>
+          </div>
+
+          <div id="notFoundState" class="empty-card hidden">
+            <div class="empty-badge warn">No Matching Lecture Found</div>
+            <h3 id="notFoundTitle">Could not find a lecture covering this topic</h3>
+            <p>
+              Either none of the currently indexed videos teach this topic directly, or it is in the remaining playlist
+              videos not yet extracted.
+            </p>
+            <button class="btn btn-secondary" id="checkCoverageBtn" type="button">
+              Check Course Coverage
+            </button>
+          </div>
+
+          <div id="errorState" class="empty-card hidden">
+            <div class="empty-badge error">Request Failed</div>
+            <h3>Could not reach the Revisor backend</h3>
+            <p id="errorMessage">Make sure FastAPI is running on http://127.0.0.1:8000.</p>
+          </div>
+
+          <article id="resultCard" class="result-card hidden">
+            <div class="video-frame-wrap">
+              <iframe
+                id="ytPlayer"
+                title="YouTube lecture player"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowfullscreen
+              ></iframe>
+            </div>
+
+            <div class="result-body">
+              <div class="result-badges">
+                <span class="badge badge-time" id="resTimestamp">00:00</span>
+                <span class="badge badge-score" id="resScore">Score 0.000</span>
+                <span class="badge badge-query" id="resQuery"></span>
+              </div>
+
+              <h2 class="result-title" id="resTitle"></h2>
+              <p class="result-desc" id="resDesc"></p>
+
+              <div class="result-actions">
+                <button class="btn btn-secondary" id="replayTimestampBtn" type="button">
+                  ↺ Jump to <span id="replayLabel">00:00</span>
+                </button>
+                <button class="btn btn-secondary" id="copyUrlBtn" type="button">
+                  Copy Timestamp Link
+                </button>
+                <a class="btn btn-primary" id="openYoutubeLink" href="#" target="_blank" rel="noopener noreferrer">
+                  Open on YouTube ↗
+                </a>
+              </div>
+            </div>
+          </article>
+        </section>
+
+        <aside class="sidebar-column">
+          <div class="sidebar-card">
+            <div class="sidebar-header">
+              <h2>Recent Searches</h2>
+              <button class="btn-link" id="clearHistoryBtn" type="button">Clear</button>
+            </div>
+            <div id="historyEmpty" class="history-empty">
+              Your recent timestamp lookups will appear here.
+            </div>
+            <ul id="historyList" class="history-list"></ul>
+          </div>
+        </aside>
+      </div>
+    </main>
+  </div>
+
+  <div class="drawer-backdrop hidden" id="catalogBackdrop">
+    <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="catalogTitle">
+      <div class="drawer-header">
+        <div>
+          <h2 id="catalogTitle">Course Coverage</h2>
+          <p class="drawer-sub" id="catalogSummary">Loading playlist status...</p>
+        </div>
+        <button class="btn btn-icon" id="closeCatalogBtn" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="drawer-controls">
+        <input
+          id="catalogFilterInput"
+          type="search"
+          placeholder="Filter lectures by title..."
+          aria-label="Filter lectures"
+        />
+        <div class="filter-tabs" role="tablist">
+          <button class="tab active" data-filter="all" type="button">All</button>
+          <button class="tab" data-filter="indexed" type="button">Indexed</button>
+          <button class="tab" data-filter="missing" type="button">Missing</button>
+        </div>
+      </div>
+
+      <ul id="catalogList" class="catalog-list"></ul>
+    </aside>
+  </div>
+
+  <script src="app.js" type="module"></script>
+</body>
+</html>
