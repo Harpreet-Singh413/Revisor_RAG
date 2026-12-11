@@ -1,13 +1,17 @@
 import argparse
 import csv
+import gc
 import json
 import os
 from pathlib import Path
 
+import numpy as np
+import onnxruntime as ort
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from groq import Groq
+from huggingface_hub import hf_hub_download
 from pydantic import BaseModel
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
@@ -19,9 +23,9 @@ from qdrant_client.models import (
     PointStruct,
     VectorParams,
 )
-from sentence_transformers import SentenceTransformer
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import linear_kernel
+from tokenizers import Tokenizer
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -46,12 +50,67 @@ MIN_DENSE_SCORE = 0.25
 MIN_TITLE_SCORE = 0.15
 MIN_LEX_SCORE = 0.12
 
+class OnnxMiniLMEmbedder:
+    """Lightweight PyTorch-free ONNX embedder matching sentence-transformers/all-MiniLM-L6-v2."""
+
+    def __init__(self, repo_id: str = "sentence-transformers/all-MiniLM-L6-v2"):
+        model_path = hf_hub_download(repo_id=repo_id, filename="onnx/model.onnx")
+        tok_path = hf_hub_download(repo_id=repo_id, filename="tokenizer.json")
+
+        self.tokenizer = Tokenizer.from_file(tok_path)
+        self.tokenizer.enable_padding(pad_id=0, pad_token="[PAD]")
+        self.tokenizer.enable_truncation(max_length=256)
+
+        sess_opts = ort.SessionOptions()
+        sess_opts.intra_op_num_threads = 2
+        sess_opts.inter_op_num_threads = 1
+        self.session = ort.InferenceSession(
+            model_path, sess_options=sess_opts, providers=["CPUExecutionProvider"]
+        )
+        self.uses_token_type_ids = any(
+            inp.name == "token_type_ids" for inp in self.session.get_inputs()
+        )
+
+    def encode(
+        self,
+        texts: str | list[str],
+        batch_size: int = 64,
+        show_progress_bar: bool = False,
+    ) -> np.ndarray:
+        single = isinstance(texts, str)
+        items = [texts] if single else texts
+        outputs = []
+
+        for start in range(0, len(items), batch_size):
+            batch = items[start : start + batch_size]
+            encs = self.tokenizer.encode_batch(batch)
+            input_ids = np.array([e.ids for e in encs], dtype=np.int64)
+            attention_mask = np.array([e.attention_mask for e in encs], dtype=np.int64)
+
+            feeds = {"input_ids": input_ids, "attention_mask": attention_mask}
+            if self.uses_token_type_ids:
+                feeds["token_type_ids"] = np.array(
+                    [e.type_ids for e in encs], dtype=np.int64
+                )
+
+            token_embeddings = self.session.run(None, feeds)[0]
+            mask = np.expand_dims(attention_mask, axis=-1).astype(np.float32)
+            summed = np.sum(token_embeddings * mask, axis=1)
+            counts = np.clip(mask.sum(axis=1), a_min=1e-9, a_max=None)
+            pooled = summed / counts
+            norms = np.linalg.norm(pooled, axis=1, keepdims=True)
+            outputs.append(pooled / np.clip(norms, a_min=1e-9, a_max=None))
+
+        vectors = np.vstack(outputs) if outputs else np.empty((0, EMBEDDING_SIZE), dtype=np.float32)
+        return vectors[0] if single else vectors
+
+
 client = QdrantClient(
     url=QDRANT_URL,
     api_key=QDRANT_API_KEY,
     timeout=120,
 )
-em_model = SentenceTransformer("all-MiniLM-L6-v2")
+em_model = OnnxMiniLMEmbedder()
 groq_client = Groq(api_key=GROQ_API_KEY, timeout=30.0)
 
 
@@ -66,17 +125,38 @@ def format_timestamp(seconds: int) -> str:
     return f"{minutes:02}:{secs:02}"
 
 
-def load_transcript_data(path: Path = DATA_PATH) -> list[dict]:
-    """Load chunk records from transcripts.jsonl."""
+def load_transcript_data(
+    path: Path = DATA_PATH, include_segments: bool = False
+) -> list[dict]:
+    """Load chunk records from transcripts.jsonl, optionally dropping segments to save RAM."""
     if not path.exists():
         raise FileNotFoundError(f"Transcript file not found: {path}")
     records = []
-    with open(path, "r", encoding="utf-8") as file:
-        for line in file:
-            line = line.strip()
-            if line:
-                records.append(json.loads(line))
+    with open(path, "rb") as file:
+        while True:
+            offset = file.tell()
+            raw = file.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8").strip()
+            if not line:
+                continue
+            item = json.loads(line)
+            item["offset"] = offset
+            if not include_segments:
+                item["metadata"].pop("segments", None)
+            records.append(item)
     return records
+
+
+def load_chunk_segments(offset: int, path: Path = DATA_PATH) -> list[dict]:
+    """Read caption segments for a single chunk lazily from transcripts.jsonl."""
+    with open(path, "rb") as file:
+        file.seek(offset)
+        raw = file.readline()
+    if not raw:
+        return []
+    return json.loads(raw.decode("utf-8"))["metadata"].get("segments", [])
 
 
 def build_embed_text(item: dict) -> str:
@@ -85,8 +165,11 @@ def build_embed_text(item: dict) -> str:
     return f"Title: {title}\nTranscript: {item['text']}"
 
 
-def ingest_data(records: list[dict], recreate: bool = False) -> None:
+def ingest_data(records: list[dict] | None = None, recreate: bool = False) -> None:
     """Embed chunks (with titles) and upload them to Qdrant."""
+    if records is None or (records and "segments" not in records[0]["metadata"]):
+        records = load_transcript_data(include_segments=True)
+
     if recreate and client.collection_exists(COLLECTION_NAME):
         print(f"Deleting existing collection: {COLLECTION_NAME}")
         client.delete_collection(COLLECTION_NAME)
@@ -167,7 +250,7 @@ class TranscriptIndex:
         self.video_ids = list(self.video_meta.keys())
         title_corpus = [self.video_meta[vid]["video_title"] for vid in self.video_ids]
         self.title_vectorizer = TfidfVectorizer(
-            ngram_range=(1, 2), stop_words="english", sublinear_tf=True
+            ngram_range=(1, 2), stop_words="english", sublinear_tf=True, dtype=np.float32
         )
         self.title_matrix = self.title_vectorizer.fit_transform(title_corpus)
 
@@ -175,9 +258,15 @@ class TranscriptIndex:
             f"{item['metadata']['video_title']} {item['text']}" for item in records
         ]
         self.chunk_vectorizer = TfidfVectorizer(
-            ngram_range=(1, 2), stop_words="english", sublinear_tf=True
+            ngram_range=(1, 2),
+            stop_words="english",
+            sublinear_tf=True,
+            min_df=2,
+            dtype=np.float32,
         )
         self.chunk_matrix = self.chunk_vectorizer.fit_transform(chunk_corpus)
+        del chunk_corpus, title_corpus
+        gc.collect()
 
     def top_lex_chunks_in_video(self, query: str, video_id: str, limit: int = 4) -> list[int]:
         """Return top lexical TF-IDF chunk_index values within a single video."""
@@ -439,7 +528,11 @@ def locate_exact_line(query: str, video_chunks: list[dict], center_idx: int) -> 
     end_idx = min(len(video_chunks), center_idx + 2)
     window = video_chunks[start_idx:end_idx]
 
-    lines = [seg for chunk in window for seg in chunk["metadata"]["segments"]]
+    lines = [
+        seg
+        for chunk in window
+        for seg in load_chunk_segments(chunk["offset"])
+    ]
     if not lines:
         fallback_chunk = video_chunks[center_idx]
         return int(fallback_chunk["metadata"]["start_time"]), fallback_chunk["text"][:150]
@@ -467,24 +560,24 @@ Return JSON only: {{"line": <number>, "description": "<one concise sentence summ
     return int(fallback_chunk["metadata"]["start_time"]), fallback_chunk["text"][:150]
 
 
-def ensure_collection_ready(records: list[dict], force_reingest: bool = False) -> None:
+def ensure_collection_ready(force_reingest: bool = False) -> None:
     """Ingest only when explicitly requested or when Qdrant collection is missing/empty."""
     if force_reingest:
-        ingest_data(records, recreate=True)
+        ingest_data(recreate=True)
         return
 
     if not client.collection_exists(COLLECTION_NAME):
-        ingest_data(records, recreate=False)
+        ingest_data(recreate=False)
         return
 
     info = client.get_collection(COLLECTION_NAME)
     if (info.points_count or 0) == 0:
-        ingest_data(records, recreate=False)
+        ingest_data(recreate=False)
 
 
-records = load_transcript_data()
+records = load_transcript_data(include_segments=False)
 if __name__ != "__main__":
-    ensure_collection_ready(records, force_reingest=False)
+    ensure_collection_ready(force_reingest=False)
 index = TranscriptIndex(records)
 
 
@@ -597,4 +690,4 @@ if __name__ == "__main__":
         help="Rebuild the Qdrant collection with title-enriched embeddings.",
     )
     args = parser.parse_args()
-    ensure_collection_ready(records, force_reingest=args.reingest)
+    ensure_collection_ready(force_reingest=args.reingest)
