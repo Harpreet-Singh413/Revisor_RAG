@@ -12,13 +12,17 @@ Revisor_RAG/
 │   ├── data/
 │   │   ├── manifest.csv      # Extraction status per playlist video
 │   │   └── transcripts.jsonl # Chunked transcripts with segment timestamps
+│   ├── Dockerfile            # CPU-only production container for FastAPI backend
+│   ├── .dockerignore
+│   ├── .env.example
 │   ├── pyproject.toml
 │   ├── uv.lock
-│   └── .env                  # QDRANT_URL, QDRANT_API_KEY, GROQ_API_KEY
-└── frontend/
-    ├── index.html
-    ├── styles.css
-    └── app.js
+│   └── .env                  # QDRANT_URL, QDRANT_API_KEY, GROQ_API_KEY (gitignored)
+├── frontend/
+│   ├── index.html
+│   ├── styles.css
+│   └── app.js
+└── docker-compose.yml
 ```
 
 ## Running the Backend
@@ -53,3 +57,23 @@ python -m http.server 3000 -d frontend
 ```
 
 Then open `http://localhost:3000` in your browser.
+
+## Running with Docker
+
+### Full Stack (Docker Compose)
+
+```bash
+docker compose up --build
+```
+
+- Backend runs at `http://localhost:8000`
+- Frontend runs at `http://localhost:3000`
+
+### Backend Only (Cloud Deployments: Render / Railway / Cloud Run / Fly.io)
+
+Set build context to `backend/` and provide `QDRANT_URL`, `QDRANT_API_KEY`, and `GROQ_API_KEY` as runtime environment variables (the container listens on `$PORT`, defaulting to `8000`):
+
+```bash
+docker build -t revisor-backend ./backend
+docker run -p 8000:8000 --env-file ./backend/.env revisor-backend
+```

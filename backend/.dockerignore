@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.py[oc]
+*.pyo
+.env
+.env.*
+!.env.example
+.git/
+.gitignore
+.pytest_cache/
+*.log
+.DS_Store
+Thumbs.db

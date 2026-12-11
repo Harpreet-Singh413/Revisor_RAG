@@ -1,13 +1,26 @@
 # Python-generated files
-__pycache__/
+**/__pycache__/
 *.py[oc]
 build/
 dist/
 wheels/
-*.egg-info
+*.egg-info/
+.pytest_cache/
 
 # Virtual environments
-.venv
+.venv/
+**/.venv/
 
-#Env file
+# Environment & secrets
 .env
+.env.*
+!.env.example
+
+# Frontend / OS / Editor artifacts
+node_modules/
+frontend/dist/
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
