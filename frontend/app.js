@@ -1,4 +1,4 @@
-const DEFAULT_API_BASE = "http://127.0.0.1:8000";
+const DEFAULT_API_BASE = "https://revisor-rag.onrender.com";
 const STORAGE_API_KEY = "revisor_api_base";
 const STORAGE_HISTORY_KEY = "revisor_search_history";
 const MAX_HISTORY = 10;
